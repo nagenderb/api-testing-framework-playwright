@@ -3,7 +3,7 @@ import { test as base } from '@playwright/test';
 
 import ApiClient from '../clients/api-client.js';
 import AuthService from '../services/auth.service.js';
-import UsersService from '../services/users.service.js';
+import UsersService from '../services/user.service.js';
 
 // Below documentations is jSDOC annotations to provide type information for the ApiClient class and the test fixture. This helps with code completion and type checking in editors that support JSDOC.
 /**
@@ -15,7 +15,7 @@ import UsersService from '../services/users.service.js';
  */
 
 /**
- * @typedef {import('../services/users.service.js').default} UsersService
+ * @typedef {import('../services/user.service.js').default} UsersService
  */
 
 // /** @type {import('@playwright/test').TestType<{apiClient: ApiClient}, {}>} */

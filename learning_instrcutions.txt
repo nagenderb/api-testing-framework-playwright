@@ -391,3 +391,49 @@ Lets Register the UserService with in api.fixture.js
 		/**
 		 * @typedef {import('../services/users.service.js').default} UsersService
 		 */
+	3. Extend the base service
+		usersService: async ({ apiClient }, use) => {
+		  const usersService = new UsersService(apiClient);
+
+		  await use(usersService);
+		},	 
+
+Now the userService is registered lets use it in our tests. By refactoring. 
+    Current: user.spec.js calls like 
+      	apiClient.get('/users')
+      	apiClient.get('/users/999999')
+    Will be changed to 
+    	usersService.getAllUsers()
+    	usersService.getUserById(999999)
+    Notice that the test no longer knows the endpoint URLs.
+
+OVER ALL ARCHITECTURE NOW:
+	                 Test Specifications
+                ┌────────────────────┐
+                │     auth.spec.js   │
+                │    users.spec.js   │
+                └─────────┬──────────┘
+                          │
+                          ▼
+                    Service Layer
+                ┌────────────────────┐
+                │    AuthService     │
+                │    UsersService   │
+                └─────────┬──────────┘
+                          │
+                          ▼
+                      API Client
+                ┌────────────────────┐
+                │     ApiClient      │
+                │  GET / POST / PUT  │
+                │  PATCH / DELETE    │
+                └─────────┬──────────┘
+                          │
+                          ▼
+              Playwright APIRequestContext
+                ┌────────────────────┐
+                │   HTTP Requests    │
+                └─────────┬──────────┘
+                          │
+                          ▼
+                    DummyJSON API
