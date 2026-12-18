@@ -1,8 +1,8 @@
 
 import { test, expect } from '../../framework/fixtures/api.fixture.js';
 
-test('GET - Fetch all users', async ({ usersService }) => {
-  const response = await usersService.get('/users');
+test('GET - Fetch all users', async ({ apiClient }) => {
+  const response = await apiClient.get('/users');
 
   expect(response.status()).toBe(200);
 
