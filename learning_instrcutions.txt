@@ -437,3 +437,336 @@ OVER ALL ARCHITECTURE NOW:
                           │
                           ▼
                     DummyJSON API
+
+OVERALL CURRENT FLOW USING SERVICE LAYER
+	Step 1: Playwright starts the test
+	async ({ usersService }) => { ... }
+	Playwright sees usersService and looks for a fixture with that name.
+
+	Step 2: Playwright resolves the fixture dependency
+	In api.fixture.js:
+	usersService: async ({ apiClient }, use) => {
+	  const usersService = new UsersService(apiClient);
+	  await use(usersService);
+	}
+	To create usersService, Playwright first needs apiClient.
+
+	Step 3: Playwright creates ApiClient
+	apiClient: async ({ request }, use) => {
+	  const apiClient = new ApiClient(request);
+	  await use(apiClient);
+	}
+	Playwright supplies its built-in request fixture.
+
+	Step 4: Constructor injection
+	constructor(apiClient) {
+	  this.apiClient = apiClient;
+	}
+	UsersService receives the already-created ApiClient object and stores its reference in this.apiClient.
+
+	Step 5: Test invokes the service
+	usersService.getAllUsers();
+	Inside UsersService:
+	async getAllUsers() {
+	  return await this.apiClient.get('/users');
+	}
+	It delegates the GET operation to ApiClient.
+
+	Step 6: ApiClient sends the request
+	async get(endpoint, options = {}) {
+	  return await this.request.get(endpoint, options);
+	}
+	The request object is the Playwright APIRequestContext supplied through the fixture.
+
+	Step 7: Actual HTTP communication
+	Playwright's APIRequestContext sends:
+	GET https://dummyjson.com/users
+
+	The API responds, and the response travels back through the same layers to the test.
+
+REVIEW- MUST KNOW:
+	1. Does each test get a new ApiClient?
+		Yes, with your current fixture configuration.
+		Playwright fixtures have a scope. The default scope is test scope.
+		that means
+			  Object			  Test 1					Test 2
+			UsersService		New instance			New instance
+			ApiClient			New instance			New instance
+			APIRequestContext	Test-scoped instance	Test-scoped instance
+	2. Your architecture is now dependency-injection based. Tests don't construct services or clients themselves. Playwright's fixture system manages object creation, dependencies, and lifecycle.
+
+GOAL NOW: Let's proceed with reusable authentication management.
+	1. We'll introduce a new component:
+		framework/utils/auth-manager.js
+	  Its responsibility will be to:
+		- Obtain an access token using AuthService.
+		- Store the token for reuse.
+		- Provide the token to other framework components.
+	2. Implement the Auth Manager
+		class AuthManager {
+		  constructor(authService) {
+		    this.authService = authService;
+		    this.tokens = new Map();
+		  }
+
+		  async getAccessToken(credentials) {
+		    const username = credentials.username;
+
+		    if (!this.tokens.has(username)) {
+		      const response = await this.authService.login(credentials);
+
+		      if (!response.ok()) {
+		        throw new Error(
+		          `Authentication failed. Status: ${response.status()}`
+		        );
+		      }
+
+		      const responseBody = await response.json();
+
+		      this.tokens.set(username, responseBody.accessToken);
+		    }
+
+		    return this.tokens.get(username);
+		  }
+		}
+
+		export default AuthManager;
+
+	3. Register AuthManager as a fixture
+		a) Import AuthManager
+			import AuthManager from '../utils/auth-manager.js';
+		b) register the fixture
+			authManager: async ({ authService }, use) => {
+			  const authManager = new AuthManager(authService);
+
+			  await use(authManager);
+			},
+		c) Refactor the authenticated-user test
+			test('GET - Fetch current authenticated user', async ({
+			  authManager,
+			  authService,
+			}) => {
+			  const accessToken = await authManager.getAccessToken({
+			    username: 'emilys',
+			    password: 'emilyspass',
+			  });
+
+			  const userResponse = await authService.getCurrentUser(accessToken);
+
+			  expect(userResponse.status()).toBe(200);
+
+			  const userBody = await userResponse.json();
+
+			  expect(userBody.username).toBe('emilys');
+			  expect(userBody.email).toBeDefined();
+			});
+		d) npx playwright test tests/auth/auth.spec.js
+
+Understand Playwright fixture scope
+	Currently, our authManager fixture has the default test scope.
+	That means:
+		- Test 1 gets its own AuthManager instance.
+		- Test 2 gets another AuthManager instance.
+		- Each instance has its own token cache.
+		- The cache is destroyed when that test finishes.
+	We want to change this behavior.
+	Fixture scope			Instance lifetime
+	  test (default)			One instance per test
+	   worker					One instance per worker process	
+
+	Current Dependency Chain is 		
+		authManager (test scope)
+		    |
+		authService (test scope)
+		    |
+		apiClient (test scope)
+		    |
+		request (test scope)
+
+	A worker-scoped fixture cannot depend on a test-scoped fixture.
+	Our next task will be to redesign this dependency chain for worker-scoped authentication, while keeping the normal API client and services test-scoped.
+Create a worker-scoped API client for authentication
+	Our worker-scoped AuthManager needs a worker-scoped dependency chain.
+	We'll create a separate API client for authentication rather than changing the existing test-scoped apiClient.
+	Open framework/fixtures/api.fixture.js
+	a) Add a worker-scoped fixture Inside base.extend(), add:
+		workerApiClient: [
+		  async ({ playwright }, use) => {
+		    const request = await playwright.request.newContext({
+		      baseURL: environmentConfig.baseURL,
+		      extraHTTPHeaders: {
+		        Accept: 'application/json',
+		      },
+		    });
+
+		    const apiClient = new ApiClient(request);
+
+		    await use(apiClient);
+
+		    await request.dispose();
+		  },
+		  { scope: 'worker' },
+		],
+	b)playwright.request.newContext() creates a new APIRequestContext, which we explicitly dispose of when the worker fixture finishes.		
+	Client				Scope			Purpose
+	 apiClient			 Test		Normal API operations
+	 workerApiClient	 Worker		Authentication token management
+
+Create a worker-scoped AuthManager
+	We now have:
+		- workerApiClient — worker-scoped.
+		- workerAuthService — worker-scoped.
+		Let's complete the worker-scoped dependency chain.
+		Open framework/fixtures/api.fixture.js.
+	a) 1. Add the workerAuthManager fixture Inside base.extend(), add:
+
+		workerAuthManager: [
+		  async ({ workerAuthService }, use) => {
+		    const authManager = new AuthManager(workerAuthService);
+
+		    await use(authManager);
+		  },
+		  { scope: 'worker' },
+		],
+
+	b) Update the JSDoc fixture type
+		Add workerAuthService and workerAuthManager to the second generic argument:
+		{
+		  workerApiClient: ApiClient,
+		  workerAuthService: AuthService,
+		  workerAuthManager: AuthManager
+		}
+	c) Understand the dependency chain
+		    WORKER SCOPE
+                  |
+                  v
+            workerAuthManager
+                  |
+                  v
+            workerAuthService
+                  |
+                  v
+             workerApiClient
+                  |
+                  v
+           APIRequestContext
+
+Use workerAuthManager in the authenticated-user test
+	Now we'll change the test to consume the worker-scoped fixture.
+	Open tests/auth/auth.spec.js.
+	Replace the existing authenticated-user test with:
+
+	test('GET - Fetch current authenticated user', async ({
+	  workerAuthManager,
+	  workerAuthService,
+	}) => {
+	  const accessToken = await workerAuthManager.getAccessToken({
+	    username: 'emilys',
+	    password: 'emilyspass',
+	  });
+
+	  const userResponse = await workerAuthService.getCurrentUser(accessToken);
+
+	  expect(userResponse.status()).toBe(200);
+
+	  const userBody = await userResponse.json();
+
+	  expect(userBody.username).toBe('emilys');
+	  expect(userBody.email).toBeDefined();
+	});
+
+
+	THE CHANGE:
+	  Previously : 	authManager 		authService
+	  NOW.       :  workerAuthManager	workerAuthService
+
+	Run tests
+		npx playwright test tests/auth/auth.spec.js
+
+
+UNDER STAND THE FLOW :
+	1.The test we're executing
+	   The test requests two fixtures:
+		- workerAuthManager
+		- workerAuthService  
+	2. Fixture creation flow
+		      PLAYWRIGHT TEST RUNNER
+                       |
+                       v
+             Resolve worker fixtures
+                       |
+                       v
+                workerApiClient
+                       |
+                       v
+               workerAuthService
+                       |
+                       v
+               workerAuthManager
+                       |
+                       v
+              EXECUTE TEST BODY
+                       |
+                       v
+             getAccessToken(credentials)
+                       |
+                 Is token cached?
+                  /          \
+                No            Yes
+                |              |
+                v              |
+          AuthService.login    |
+                |              |
+                v              |
+            ApiClient          |
+                |              |
+                v              |
+           POST /auth/login    |
+                |              |
+                v              |
+          Cache access token   |
+                |              |
+                +-------+------+
+                        |
+                        v
+                  Return token
+                        |
+                        v
+         workerAuthService.getCurrentUser()
+                        |
+                        v
+                 ApiClient.get()
+                        |
+                        v
+                   GET /auth/me
+                        |
+                        v
+                 Validate response
+                        |
+                        v
+                   Test passes
+
+
+
+Verify token caching across tests
+	- Currently, only one test uses workerAuthManager. Let's add a second test that requests the same user's token.
+	In tests/auth/auth.spec.js, add:
+		test('GET - Fetch current authenticated user again', async ({
+			  workerAuthManager,
+			  workerAuthService,
+			}) => {
+			  const accessToken = await workerAuthManager.getAccessToken({
+			    username: 'emilys',
+			    password: 'emilyspass',
+			  });
+
+			  const response = await workerAuthService.getCurrentUser(accessToken);
+
+			  expect(response.status()).toBe(200);
+
+			  const responseBody = await response.json();
+
+			  expect(responseBody.username).toBe('emilys');
+		});
+	- Run tests again
+		npx playwright test tests/auth/auth.spec.js --workers=1
