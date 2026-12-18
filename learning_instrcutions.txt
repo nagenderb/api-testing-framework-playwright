@@ -1,0 +1,393 @@
+mkdir api-framework
+
+git init
+			//Initializes git repository
+				gives us
+					-Version control,Change tracking, revert code,integration github actions,pull requests based develpment
+
+git status
+			//Confirms the repostiory initialized
+
+git branch --show-current
+			//Shows current branch either master or main
+			//To make main as main branch  git branch -M main
+
+
+create a .gitignore
+			git remote add origin https://github.com/nagenderb/api-testing-framework-playwright.git
+			git remote -v
+
+initialize the application
+	npm init -y
+
+cat package.json
+	confirm/update package.json  with scripts tag
+		"scripts": {
+		    "test": "playwright test",
+		    "test:headed": "playwright test --headed",
+		    "test:debug": "playwright test --debug",
+		    "test:report": "playwright show-report",
+		    "test:report:open": "playwright show-report --open"
+		  }
+
+
+npm install -D @playwright/test
+		Install playwright we dont need any other axios or requests. Why we are installing this instead of npm install -D playwright
+
+		npx playwright --version  
+		 How it will be ran, Its present inside node_modules/bin
+
+touch playwright.config.js
+		Create playwright.config.js file and create the config inside it. tests folder, ci
+
+change "type": "module" in package.json
+		JavaScript has two commonly used module systems:
+			CommonJS	ES Modules
+			require()	import
+			module.exports	export		
+
+create a folder structure
+	config
+	framework
+		clients
+		services
+		fixtures
+		utils
+		constants
+	tests
+	tests-data
+
+create a global environment config for dev/stag/test 
+	config/environment.js
+		const environments = {
+		    test: {
+		        baseURL: 'https://dummyjson.com'
+		    }
+		}
+
+		const currentEnvironment = process.env.TEST_ENV || 'test';
+		export default environments[currentEnvironment];
+
+Link the playwright to environment config
+		import and update baseURL
+			import environmentConfig from './config/environment';
+			 ..
+			 ..
+			baseURL: environmentConfig.baseURL,
+
+Confirm the environment linked and loads perfectly .
+		npx playwright test --list 				//outputs 0 tests.
+
+Create the HTTP client
+		framework/
+			└── clients/
+    		└── api-client.js
+
+Here the api-client makes the http GET,PUT,PATCH,DELETE methods.But we need not to write http low level calls. Playwright already has "APIRequestContext" https://playwright.dev/docs/api/class-apirequestcontext . We hame use of it.
+
+Implement the client
+	1. Why a class?
+		We want a reusable object that encapsulates API communication.
+	2. Why constructor injection?	
+		We pass the Playwright APIRequestContext into the client instead of creating it inside the client.This is called Dependency Injection.
+
+		class ApiClient {
+		  constructor(request) {
+		    this.request = request;					//We will take playWrightRequest in future
+		  }
+		}
+
+		export default ApiClient;
+
+Update hte APIClient with first GET method add in same api-client.js
+		async get(endpoint, options = {}) {
+		  return await this.request.get(endpoint, options);
+		}
+
+Update the APIClient with the next POST method add in same api-client.js
+		
+		async post(endpoint, data, options = {}) {
+		  return await this.request.post(endpoint, {
+		    ...options,
+		    data,
+		  });
+		}
+
+
+Update the APIClient with the next PUT method add in same api-client.js		
+	    async put(endpoint, data, options = {}) {
+	    return await this.request.put(endpoint, {
+	        ...options,
+	        data,
+	    });
+	    }
+
+Now lets add fixtures under fixtures folder. create api.fixture.js 
+		framework/
+		└── fixtures/
+		    └── api.fixture.js
+
+
+Implement the fixture. api.fixture.js 
+    Here we create new fixture apiClient asks to useit . we also extends playwrights test and export it .
+		
+		import { test as base } from '@playwright/test';
+		import ApiClient from '../clients/api-client.js';
+
+		export const test = base.extend({
+		  apiClient: async ({ request }, use) => {
+		    const apiClient = new ApiClient(request);
+
+		    await use(apiClient);
+		  },
+		});
+
+		export { expect } from '@playwright/test';
+
+Now lets add a first test 
+		tests/
+		└── users/
+		    └── users.spec.js
+	Notes: 
+	  1. .spec.js is a Playwright convention, not a mandatory naming requirement.
+	  2.Playwright identifies test files using its testMatch configuration.
+	  3. By default, Playwright recognizes these patterns:
+			- *.spec.js ,  *.test.js
+			- *.spec.ts ,  *.test.ts
+
+Lets implement first test. users.spec.js
+		
+		import { test, expect } from '../../framework/fixtures/api.fixture.js';
+
+		test('GET - Fetch all users', async ({ apiClient }) => {
+		  const response = await apiClient.get('/users');
+
+		  expect(response.status()).toBe(200);
+
+		  const responseBody = await response.json();
+
+		  expect(responseBody.users).toBeDefined();
+		  expect(responseBody.users.length).toBeGreaterThan(0);
+		});
+
+	NOTES: 
+	  1. How is apiClient available without importing it? Because we registered it as a custom Playwright fixture in api.fixture.js
+	  2. Playwright manages the fixture lifecycle and injects its value into the test. We don't need to import apiClient separately.
+	  3. Should the name be the same?  Yes. Absolutely. The name apiClient is the fixture name we registered.The names must match.
+	  4. Calling test() doesn't directly execute the fixture constructor. Playwright's test runner manages fixture initialization when executing the test. It resolves the requested fixtures, creates the API client, and supplies it to the test callback.
+
+Run our first test case:
+		npx playwright test
+
+		//OUTPUT
+			Running 1 test using 1 worker
+  			✓  1 tests/users/user.spec.js:4:1 › GET - Fetch all users (554ms)
+  			1 passed (732ms)
+
+Lets add a negative tests for usernot found
+	test('GET - Fetch non-existing user', async ({ apiClient }) => {
+	  const response = await apiClient.get('/users/999999');
+	  console.log(await response.json());  
+	  expect(response.status()).toBe(404);
+	});
+
+Run the tests and check two tests runs
+		npx playwright test
+		  ✓  1 tests/users/user.spec.js:4:1 › GET - Fetch all users (472ms)
+  		  ✓  2 tests/users/user.spec.js:17:1 › GET - Fetch non-existing user (629ms)
+
+Add (append) Some assertions to get hands on other common assertions types
+	//All three assertions below are valid and will pass. Ignore the redundancy of calling response.json() everytime.
+	  expect(await response.json()).toEqual({message:"User with id '999999' not found"});
+	  expect(await response.json()).toHaveProperty('message');
+	  expect(await response.json()).toHaveProperty('message',"User with id '999999' not found");
+
+Enhancement with JSDoc so that VSCode shows the methods and identifies. 
+	Add below documentation to api fixture so that when you hover and when you press dot it will show PlaywrightAPIContext
+
+		// Below documentations is jSDOC annotations to provide type information for the ApiClient class and the test fixture. This helps with code completion and type checking in editors that support JSDOC.
+		/**
+		 * @typedef {import('../clients/api-client.js').default} ApiClient
+		 */
+
+		/** @type {import('@playwright/test').TestType<{apiClient: ApiClient}, {}>} */
+		export const test = base.extend({
+
+
+		and Next in apiClient 
+		class ApiClient {
+		    /**
+		   * @param {import('@playwright/test').APIRequestContext} request
+		   */
+		    constructor(request) {
+		        this.request = request;
+		    }
+
+
+We can do for other also for GET, POST in api-client
+		/**
+	     * @param {string} endpoint
+	     * @param {object} [options]
+	     * @returns {Promise<import('@playwright/test').APIResponse>}
+	     */
+	    async get(endpoint, options = {}) {
+
+Now lets add next Auth Service. Create a new AuthService file 
+		Create:
+			framework/services/auth.service.js
+
+Lets implement our auth service
+		import ApiClient from '../clients/api-client.js';
+
+		class AuthService {
+		  constructor(apiClient) {
+		    this.apiClient = apiClient;
+		  }
+
+		  async login(credentials) {
+		    return await this.apiClient.post('/auth/login', credentials);
+		  }
+		}
+
+		export default AuthService;
+	--- --- --- --- --- --- --- --- --- --- --- --- --- --- 	
+	Understand the repsonsibility
+	- ApiClient knows how to send HTTP POST requests.
+	- AuthService knows which authentication endpoint to call.
+	- Tests will use AuthService rather than directly calling authentication endpoints.
+
+Lets Register our AuthService as Fixture
+	1. Add the import
+		import AuthService from '../services/auth.service.js';
+	2. Add the AuthService type alias, Alongside your existing ApiClient typedef, add:
+		/**
+		 * @typedef {import('../services/auth.service.js').default} AuthService
+		 */
+	3. Update the fixture type and implementation .Update your existing @type declaration to include both fixtures	.
+		/** @type {import('@playwright/test').TestType<{apiClient: ApiClient, authService: AuthService}, {}>} */
+	4. Then add the authService fixture inside base.extend():
+			authService: async ({ apiClient }, use) => {
+			  const authService = new AuthService(apiClient);
+
+			  await use(authService);
+			},
+
+	Important: authService depends on apiClient. Playwright automatically resolves that dependency before creating authService.
+
+Lets Create a new auth test.
+	1. Create a folder and file
+		tests/auth/auth.spec.js
+
+Lets implement the tests/auth/auth.spec.js
+	import { test, expect } from '../../framework/fixtures/api.fixture.js';
+
+	test('POST - Login with valid credentials', async ({ authService }) => {
+	  const response = await authService.login({
+	    username: 'emilys',
+	    password: 'emilyspass',
+	  });
+
+	  expect(response.status()).toBe(200);
+
+	  const responseBody = await response.json();
+
+	  expect(responseBody.accessToken).toBeDefined();
+	  expect(responseBody.refreshToken).toBeDefined();
+	  expect(responseBody.username).toBe('emilys');
+	});
+Run the auth tests only 
+	npx playwright test tests/auth/auth.spec.js
+
+	//Output
+	✓  1 tests/auth/auth.spec.js:3:1 › POST - Login with valid credentials (674ms)
+
+
+Add an authenticated API operation
+	We'll extend AuthService to fetch the currently authenticated user.
+	Open framework/services/auth.service.js.
+	Add this method inside the AuthService class:
+
+		async getCurrentUser(accessToken) {
+		  return await this.apiClient.get('/auth/me', {
+		    headers: {
+		      Authorization: `Bearer ${accessToken}`,
+		    },
+		  });
+		}
+
+	UNDERSTAND WHAT HAPPENS
+		1. The login API returns an accessToken.
+		2. We pass that token to getCurrentUser().
+		3. The service adds it to the HTTP Authorization header.
+		4. The API identifies the authenticated user and returns their details.
+		The HTTP header will look like:
+		Authorization: Bearer <accessToken>
+
+Test authencticated endpoint lest add GET /auth/me
+	Open tests/auth/auth.spec.js.
+	Add the following test:
+		test('GET - Fetch current authenticated user', async ({ authService }) => {
+		  // Step 1: Login
+		  const loginResponse = await authService.login({
+		    username: 'emilys',
+		    password: 'emilyspass',
+		  });
+
+		  expect(loginResponse.status()).toBe(200);
+
+		  // Step 2: Extract access token
+		  const loginBody = await loginResponse.json();
+		  const accessToken = loginBody.accessToken;
+
+		  // Step 3: Fetch authenticated user
+		  const userResponse = await authService.getCurrentUser(accessToken);
+
+		  expect(userResponse.status()).toBe(200);
+
+		  const userBody = await userResponse.json();
+
+		  expect(userBody.username).toBe('emilys');
+		  expect(userBody.email).toBeDefined();
+		});
+
+	What we're validating
+		This test demonstrates a complete authentication workflow:
+		1. Obtain an access token.
+		2. Extract the token from the response.
+		3. Pass it as a Bearer token.
+		4. Access a protected endpoint.
+		5. Validate the authenticated user's details.
+	Run : npx playwright test tests/auth/auth.spec.js
+
+Lets create a  UserService
+	So far, our existing user tests call apiClient directly. Let's move those API operations into the service layer, just as we did with authentication.
+	Create:
+		framework/services/users.service.js
+	Add:
+		class UsersService {
+		  constructor(apiClient) {
+		    this.apiClient = apiClient;
+		  }
+
+		  async getAllUsers() {
+		    return await this.apiClient.get('/users');
+		  }
+
+		  async getUserById(userId) {
+		    return await this.apiClient.get(`/users/${userId}`);
+		  }
+		}
+
+		export default UsersService;
+	Why are we doing this?
+		The service layer should contain endpoint-specific operations. This keeps tests focused on validating API behavior rather than knowing endpoint URLs.
+		Our intended architecture:
+		Test → UsersService → ApiClient → API
+
+Lets Register the UserService with in api.fixture.js
+	1. Import User service
+		import UsersService from '../services/users.service.js';
+	2. Add its JSDoc type alias Alongside your existing typedefs:
+		/**
+		 * @typedef {import('../services/users.service.js').default} UsersService
+		 */

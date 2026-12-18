@@ -1,0 +1,34 @@
+{
+  "name": "playwright-api-automation-framework",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:debug": "playwright test --debug",
+    "test:report": "playwright show-report",
+    "test:report:open": "playwright show-report --open"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nagenderb/api-testing-framework-playwright.git"
+  },
+  "keywords": [
+    "playwright",
+    "api",
+    "automation",
+    "framework",
+    "testing"
+  ],
+  "author": "Nagender Bojjawar",
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/nagenderb/api-testing-framework-playwright/issues"
+  },
+  "homepage": "https://github.com/nagenderb/api-testing-framework-playwright#readme",
+  "devDependencies": {
+    "@playwright/test": "^1.66.0"
+  }
+}
